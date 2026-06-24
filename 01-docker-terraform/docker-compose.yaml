@@ -1,0 +1,71 @@
+services:
+  db:
+    container_name: postgres
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: 'postgres'
+      POSTGRES_PASSWORD: 'postgres'
+      POSTGRES_DB: 'ny_taxi'
+    ports:
+      - '5433:5432'
+    volumes:
+      - vol-pgdata:/data/db
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U root -d ny_taxi"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  pgadmin:
+    container_name: pgadmin
+    image: dpage/pgadmin4:latest
+    environment:
+      PGADMIN_DEFAULT_EMAIL: "pgadmin@pgadmin.com"
+      PGADMIN_DEFAULT_PASSWORD: "pgadmin"
+    ports:
+      - "8080:80"
+    volumes:
+      - vol-pgadmin_data:/data/pgadmin
+
+  taxi_ingester:
+    image: taxi_ingest:v0001
+    container_name: taxi_data_ingester
+    build:
+      context: .
+    environment:
+      PG_USER: "postgres"
+      PG_PASS: "postgres"
+      PG_HOST: "db"
+      PG_PORT: "5432"
+      PG_DB: "ny_taxi"
+      URL: "https://d37ci6vzurychx.cloudfront.net/trip-data/green_tripdata_2025-11.parquet"
+      TARGET_TABLE: "green_taxi_trips"
+    restart: on-failure
+    depends_on:
+      db:
+        condition: service_healthy
+
+  zone_ingester:
+    image: taxi_ingest:v0001
+    container_name: zone_data_ingester
+    build:
+      context: .
+    environment:
+      PG_USER: "postgres"
+      PG_PASS: "postgres"
+      PG_HOST: "db"
+      PG_PORT: "5432"
+      PG_DB: "ny_taxi"
+      URL: "https://github.com/DataTalksClub/nyc-tlc-data/releases/download/misc/taxi_zone_lookup.csv"
+      TARGET_TABLE: "taxi_zones"
+    restart: on-failure
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  vol-pgdata:
+    name: vol-pgdata
+  vol-pgadmin_data:
+    name: vol-pgadmin_data

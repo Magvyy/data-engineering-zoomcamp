@@ -1,0 +1,1 @@
+GCP can't estimate the amount of data that will be processed for queries on external data due to missing metadata. The prediction for the native table is 155.12MB, so option 2.

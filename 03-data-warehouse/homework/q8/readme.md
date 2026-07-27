@@ -1,0 +1,1 @@
+It's not always beneficial to cluster data, though it is almost always the case for analytics.

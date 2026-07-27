@@ -1,0 +1,1 @@
+Looking at the native table we see 20 332 093 rows

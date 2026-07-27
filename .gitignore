@@ -1,4 +1,6 @@
-01-docker-terraform/.venv/
-01-docker-terraform/data/
-01-docker-terraform/pipeline/
-
+01-docker-terraform/docker/
+01-docker-terraform/terraform/
+*/gcs.json
+gcs.json
+03-data-warehouse/data/
+04-analytics-engineering/data/

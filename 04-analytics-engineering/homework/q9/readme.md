@@ -1,0 +1,1 @@
+It won't process any data, as BigQuery stores metadata on native tables, such as the number of rows. It's BigQuery's query planner that detects the query not to be one that needs to be run.

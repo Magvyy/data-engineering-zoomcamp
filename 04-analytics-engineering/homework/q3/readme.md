@@ -1,0 +1,1 @@
+The estimated scan sizes are 155.12MB and 310.24MB. This makes sense as both columns have the integer datatype, and since bigquery is a columnar database.

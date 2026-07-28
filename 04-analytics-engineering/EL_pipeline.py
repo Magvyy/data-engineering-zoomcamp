@@ -1,116 +1,101 @@
 import os
-import sys
-import urllib.request
-from concurrent.futures import ThreadPoolExecutor
+import requests
+import pandas as pd
 from google.cloud import storage
-from google.api_core.exceptions import NotFound, Forbidden
-import time
-import itertools
+from dotenv import load_dotenv
 
 
-# Change this to your bucket name
-BUCKET_NAME = "dezoomcamp_hw3_2026_magvy_04"
+"""
+Pre-reqs: 
+1. run `uv sync` from this 'extra' folder (create venv and install dependencies from pyproject.toml)
+2. rename .env-example to .env (not commited thanks to .gitignore)
+3. in .env, 
+    - set GCP_GCS_BUCKET as your bucket or change default value of BUCKET
+    - Set GOOGLE_APPLICATION_CREDENTIALS to your project/service-account json key 
+    (or don't set it if you use google ADC)
+"""
+# load env vars from .env
+load_dotenv()
 
-# If you authenticated through the GCP SDK you can comment out these two lines
-CREDENTIALS_FILE = "gcs.json"
-client = storage.Client.from_service_account_json(CREDENTIALS_FILE)
-# If commented initialize client with the following
-# client = storage.Client(project='zoomcamp-mod3-datawarehouse')
-
-
-COLORS = ["yellow", "green"]
-MONTHS = [f"{i:02d}" for i in range(1, 13)]
-YEARS = ["2019", "2020"]
-DOWNLOAD_DIR = "./data"
-
-CHUNK_SIZE = 8 * 1024 * 1024
-
-os.makedirs(DOWNLOAD_DIR, exist_ok=True)
-
-bucket = client.bucket(BUCKET_NAME)
+# services = ['fhv','green','yellow']
+init_url = "https://github.com/DataTalksClub/nyc-tlc-data/releases/download/"
+# if not done in .env, switch out the default bucketname
+BUCKET = os.environ.get("GCP_GCS_BUCKET", "dtc-data-lake-bucketname")
 
 
-def download_file(args):
-    color, month, year = args
-    url = f"https://d37ci6vzurychx.cloudfront.net/trip-data/{color}_tripdata_{year}-{month}.parquet"
-    file_path = os.path.join(DOWNLOAD_DIR, f"{color}_tripdata_{year}-{month}.parquet")
+def upload_to_gcs(bucket, object_name, local_file):
+    """
+    Ref: https://cloud.google.com/storage/docs/uploading-objects#storage-upload-object-python
+    """
+    # # WORKAROUND to prevent timeout for files > 6 MB on 800 kbps upload speed.
+    # # (Ref: https://github.com/googleapis/python-storage/issues/74)
+    # storage.blob._MAX_MULTIPART_SIZE = 5 * 1024 * 1024  # 5 MB
+    # storage.blob._DEFAULT_CHUNKSIZE = 5 * 1024 * 1024  # 5 MB
 
-    try:
-        print(f"Downloading {url}...")
-        urllib.request.urlretrieve(url, file_path)
-        print(f"Downloaded: {file_path}")
-        return file_path
-    except Exception as e:
-        print(f"Failed to download {url}: {e}")
-        return None
+    client = storage.Client()
+    bucket = client.bucket(bucket)
+    blob = bucket.blob(object_name)
+    blob.upload_from_filename(local_file)
 
 
-def create_bucket(bucket_name):
-    try:
-        # Get bucket details
-        bucket = client.get_bucket(bucket_name)
+def web_to_gcs(year, service):
+    for i in range(12):
+        # sets the month part of the file_name string
+        month = "0" + str(i + 1)
+        month = month[-2:]
 
-        # Check if the bucket belongs to the current project
-        project_bucket_ids = [bckt.id for bckt in client.list_buckets()]
-        if bucket_name in project_bucket_ids:
-            print(
-                f"Bucket '{bucket_name}' exists and belongs to your project. Proceeding..."
-            )
+        # csv file_name
+        file_name = f"{service}_tripdata_{year}-{month}.csv.gz"
+
+        # download it using requests via a pandas df
+        request_url = f"{init_url}{service}/{file_name}"
+        r = requests.get(request_url)
+        open(file_name, "wb").write(r.content)
+        print(f"Local: {file_name}")
+
+        # read it back into a parquet file
+        # enforce types so parquet columns will directly have good types
+        # (as we did in module 1 in ingest.py script)
+        dtypes = {
+            "VendorID": "Int64",
+            "RatecodeID": "Int64",
+            "PULocationID": "Int64",
+            "DOLocationID": "Int64",
+            "passenger_count": "Int64",
+            "payment_type": "Int64",
+            "trip_type": "Int64",  # only in green but ignored if missing column
+            "store_and_fwd_flag": "string",
+            "trip_distance": "float64",
+            "fare_amount": "float64",
+            "extra": "float64",
+            "mta_tax": "float64",
+            "tip_amount": "float64",
+            "tolls_amount": "float64",
+            "ehailfee": "float64",  # only in green but ignored if missing column
+            "improvement_surcharge": "float64",
+            "total_amount": "float64",
+            "congestion_surcharge": "float64",
+        }
+
+        if service == "yellow":
+            parse_dates = ["tpep_pickup_datetime", "tpep_dropoff_datetime"]
         else:
-            print(
-                f"A bucket with the name '{bucket_name}' already exists, but it does not belong to your project."
-            )
-            sys.exit(1)
+            parse_dates = ["lpep_pickup_datetime", "lpep_dropoff_datetime"]
 
-    except NotFound:
-        # If the bucket doesn't exist, create it
-        bucket = client.create_bucket(bucket_name)
-        print(f"Created bucket '{bucket_name}'")
-    except Forbidden:
-        # If the request is forbidden, it means the bucket exists but you don't have access to see details
-        print(
-            f"A bucket with the name '{bucket_name}' exists, but it is not accessible. Bucket name is taken. Please try a different bucket name."
+        df = pd.read_csv(
+            file_name, dtype=dtypes, parse_dates=parse_dates, compression="gzip"
         )
-        sys.exit(1)
+        file_name = file_name.replace(".csv.gz", ".parquet")
+        df.to_parquet(file_name, engine="pyarrow")
+        print(f"Parquet: {file_name}")
+
+        # upload it to gcs
+        upload_to_gcs(BUCKET, f"{service}/{file_name}", file_name)
+        print(f"GCS: {service}/{file_name}")
 
 
-def verify_gcs_upload(blob_name):
-    return storage.Blob(bucket=bucket, name=blob_name).exists(client)
-
-
-def upload_to_gcs(file_path, max_retries=3):
-    blob_name = os.path.basename(file_path)
-    blob = bucket.blob(blob_name)
-    blob.chunk_size = CHUNK_SIZE
-
-    create_bucket(BUCKET_NAME)
-
-    for attempt in range(max_retries):
-        try:
-            print(f"Uploading {file_path} to {BUCKET_NAME} (Attempt {attempt + 1})...")
-            blob.upload_from_filename(file_path)
-            print(f"Uploaded: gs://{BUCKET_NAME}/{blob_name}")
-
-            if verify_gcs_upload(blob_name):
-                print(f"Verification successful for {blob_name}")
-                return
-            else:
-                print(f"Verification failed for {blob_name}, retrying...")
-        except Exception as e:
-            print(f"Failed to upload {file_path} to GCS: {e}")
-
-        time.sleep(5)
-
-    print(f"Giving up on {file_path} after {max_retries} attempts.")
-
-
-if __name__ == "__main__":
-    create_bucket(BUCKET_NAME)
-
-    with ThreadPoolExecutor(max_workers=4) as executor:
-        file_paths = list(executor.map(download_file, itertools.product(COLORS, MONTHS, YEARS)))
-
-    with ThreadPoolExecutor(max_workers=4) as executor:
-        executor.map(upload_to_gcs, filter(None, file_paths))  # Remove None values
-
-    print("All files processed and verified.")
+# web_to_gcs("2019", "green")
+# web_to_gcs("2020", "green")
+# web_to_gcs("2019", "yellow")
+# web_to_gcs("2020", "yellow")
+web_to_gcs("2019", "fhv")
